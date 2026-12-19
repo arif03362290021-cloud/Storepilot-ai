@@ -131,9 +131,19 @@ def reports(user:models.User=Depends(get_current_user),db:Session=Depends(get_db
 def get_business_context(db: Session, user):
     bid = user.business_id
     products = db.query(models.Product).filter(models.Product.business_id == bid).order_by(models.Product.created_at.desc()).limit(20).all()
+    low_stock = [p for p in products if p.stock <= 5]
+    sales = db.query(func.coalesce(func.sum(models.Sale.total), 0)).filter(models.Sale.business_id == bid).scalar()
+    expenses = db.query(func.coalesce(func.sum(models.Expense.amount), 0)).filter(models.Expense.business_id == bid).scalar()
+    units = db.query(func.coalesce(func.sum(models.Sale.quantity), 0)).filter(models.Sale.business_id == bid).scalar()
     return {
         "product_count": len(products),
         "products": [{"name": p.name, "price": p.price, "stock": p.stock} for p in products],
+        "low_stock_alerts": [{"name": p.name, "stock": p.stock} for p in low_stock],
+        "low_stock_rule": "StorePilot shows a dashboard alert for every product with 5 or fewer units.",
+        "total_sales_pkr": round(float(sales), 2),
+        "total_expenses_pkr": round(float(expenses), 2),
+        "estimated_net_pkr": round(float(sales) - float(expenses), 2),
+        "units_sold": int(units),
     }
 
 @app.post("/api/assistant/chat")
