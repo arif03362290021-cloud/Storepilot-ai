@@ -41,7 +41,7 @@ def register(payload: schemas.RegisterIn, response: Response, db: Session=Depend
     user=models.User(business_id=business.id,email=email,password_hash=hash_password(payload.password),full_name=payload.full_name.strip()); db.add(user)
     try: db.commit(); db.refresh(user); db.refresh(business)
     except IntegrityError: db.rollback(); raise HTTPException(409,"An account with this email already exists.")
-    set_session_cookie(response,create_token(user.id)); return {"user":user_payload(user,business)}
+    return {"message":"Account created successfully. Please sign in.","user":user_payload(user,business)}
 
 @app.post("/api/auth/login")
 def login(payload: schemas.LoginIn, response: Response, db: Session=Depends(get_db)):
@@ -103,7 +103,7 @@ def create_sale(payload:schemas.SaleIn,user:models.User=Depends(get_current_user
     product=db.query(models.Product).filter(models.Product.id==payload.product_id,models.Product.business_id==user.business_id).with_for_update().first()
     if not product:raise HTTPException(404,"Product not found")
     if product.stock<payload.quantity:raise HTTPException(400,f"Insufficient stock. Available: {product.stock}")
-    price=payload.unit_price if payload.unit_price is not None else product.price
+    price=product.price  # always use the product's saved selling price
     sale=models.Sale(business_id=user.business_id,product_id=product.id,product_name=product.name,quantity=payload.quantity,unit_price=price,total=round(price*payload.quantity,2))
     try:product.stock-=payload.quantity;db.add(sale);db.commit();db.refresh(sale)
     except Exception:db.rollback();raise
@@ -131,9 +131,19 @@ def reports(user:models.User=Depends(get_current_user),db:Session=Depends(get_db
 def get_business_context(db: Session, user):
     bid = user.business_id
     products = db.query(models.Product).filter(models.Product.business_id == bid).order_by(models.Product.created_at.desc()).limit(20).all()
+    low_stock = [p for p in products if p.stock <= 5]
+    sales = db.query(func.coalesce(func.sum(models.Sale.total), 0)).filter(models.Sale.business_id == bid).scalar()
+    expenses = db.query(func.coalesce(func.sum(models.Expense.amount), 0)).filter(models.Expense.business_id == bid).scalar()
+    units = db.query(func.coalesce(func.sum(models.Sale.quantity), 0)).filter(models.Sale.business_id == bid).scalar()
     return {
         "product_count": len(products),
         "products": [{"name": p.name, "price": p.price, "stock": p.stock} for p in products],
+        "low_stock_alerts": [{"name": p.name, "stock": p.stock} for p in low_stock],
+        "low_stock_rule": "StorePilot shows a dashboard alert for every product with 5 or fewer units.",
+        "total_sales_pkr": round(float(sales), 2),
+        "total_expenses_pkr": round(float(expenses), 2),
+        "estimated_net_pkr": round(float(sales) - float(expenses), 2),
+        "units_sold": int(units),
     }
 
 @app.post("/api/assistant/chat")
